@@ -30,7 +30,7 @@ docker image inspect drpcommerce/drop:oracle-arm64 --format '{{.Os}}/{{.Architec
 docker image inspect drpcommerce/gateway:oracle-arm64 --format '{{.Os}}/{{.Architecture}}'
 ```
 
-O resultado deve ser `linux/arm64`. Para novas releases, preferir tags versionadas e atualizar `STORE_IMAGE`, `DROP_IMAGE` e `GATEWAY_IMAGE` nos respectivos `.env`.
+O resultado deve ser `linux/arm64`. Os modelos abaixo usam a tag da release do TCC, `2026.11.24-aa82ff6-arm64`. Se você usar o build local acima ou uma nova release, informe a tag efetivamente carregada na VM em `STORE_IMAGE`, `DROP_IMAGE` e `GATEWAY_IMAGE`.
 
 ## Entregar as imagens
 
@@ -70,21 +70,41 @@ docker push REGISTRO/PROJETO/store:VERSAO
 
 Na VM, executar `docker compose pull` antes de iniciar. Publicar uma imagem nao atualiza um container em execucao; a etapa de deploy continua necessaria.
 
-## Variaveis de ambiente
+## Ambiente do TCC
 
-Os Composes carregam `.env` via `env_file`. Preencher os modelos antes de iniciar:
+Use cada modelo como referência para editar o `.env` da VM correspondente. Preserve os valores já configurados e substitua os campos `SUBSTITUA_...` pelas credenciais daquele ambiente.
 
-- Vitrine: `STORECOMMERCE_CONNECTION_STRING`, banco `storecommercedb` em `10.0.2.169:5433`.
-- Drop: `DROPCOMMERCE_CONNECTION_STRING`, banco `dropcommercedb` em `10.0.2.169:5432`; `STORECOMMERCE_API_BASE_URL=http://10.0.2.96:8080/`, sem `/api/store`.
-- Nas duas APIs: `Security__SigningKey`, `Security__InternalServiceKey`, emissor, dominios e origins do frontend. Gerar duas chaves independentes com `openssl rand -hex 32` executado duas vezes e compartilhar os mesmos valores entre as APIs. Os placeholders sao intencionalmente curtos para impedir inicializacao com chaves de exemplo.
-- `Security__TrustedProxies__0`: origem privada efetiva do YARP, esperada `10.0.0.7`.
-- Gateway: destinos privados, dominios permitidos e certificado HTTPS, conforme a secao seguinte.
+| VM | Arquivo em uso | O que precisa ser preenchido |
+| --- | --- | --- |
+| Vitrine | `~/drp-vitrine-release/.env` | Senha de `store_api` no banco `storecommercedb` (porta `5433`), chaves compartilhadas com o Drop e credenciais dos fluxos de pagamento demonstrados. [Modelo da Vitrine](store/.env.example) |
+| Drop | `~/drp-drop-release/.env` | Senha de `drop_api` no banco `dropcommercedb` (porta `5432`), as mesmas chaves JWT e interna da Vitrine e a chave própria da fila. [Modelo do Drop](drop/.env.example) |
+| YARP | `~/gateway/.env` | Caminho e senha do PFX na VM. O modelo inclui as duas APIs privadas e a rota do frontend para `10.0.0.7:8081`. [Modelo do YARP](gateway/.env.example) |
 
-Manter segredos entre aspas simples para preservar `$`; para uma aspa simples no valor, usar `\'`. Aplicar tambem o escaping de connection string Npgsql quando necessario e configurar TLS do PostgreSQL conforme a politica da equipe.
+Use `openssl rand -hex 32` uma vez para cada chave que ainda precisar criar. As duas APIs compartilham `Security__SigningKey` e `Security__InternalServiceKey`, com valores diferentes entre si. `DropQueue__PurchaseIdentityKey` é uma terceira chave, exclusiva e estável, exigida na entrada da fila. Preserve o volume de Data Protection da Vitrine, pois ele guarda as chaves usadas para ler as credenciais de integrações persistidas no banco.
 
-Dentro dos containers as APIs escutam `+:8080`. O IP `10.0.2.x` pertence ao host e fica no bind de porta do Compose. Containers de VMs diferentes usam os IPs privados das VMs, nao nomes de servico de uma rede Docker local.
+As APIs são publicadas nos IPs privados na porta `8080`. O Drop usa a raiz privada da Vitrine para chamadas internas. As duas APIs confiam no IP de saída do YARP configurado em `Security__TrustedProxies__0`, esperado como `10.0.0.7`.
 
-`AllowedOrigins` recebe origins exatas, com protocolo/porta e sem caminho ou barra final. O Store resolve a loja pelo Host ativo/verificado no banco: configurar DNS, certificado e roteamento para preservar esse dominio. CORS e DNS nao cadastram nem verificam uma loja automaticamente.
+O domínio público é `www.drpcommerce.com.br`. O painel abre em `/admin` e as lojas usam o slug no caminho. `Security__AllowedOrigins__0` recebe a origem HTTPS e `AllowedHosts` recebe os hosts aceitos, sem protocolo ou caminho. Ao mesclar, retire `Security__StorefrontBaseDomain` e as entradas do antigo esquema de subdomínios.
+
+Mantenha segredos entre aspas simples para preservar `$`. Em um valor entre aspas simples do Compose, escreva uma aspa simples interna como `\'`. Aplique também o escaping da connection string Npgsql quando necessário.
+
+### Mensalidades dos planos
+
+Preencha o bloco `PlatformBilling__*` da Vitrine com o ID numérico, o token e o segredo do webhook da aplicação do vendedor de teste da plataforma. Use `Sandbox` e `AllowProduction=false`. Para a assinatura com pagamento pendente, o Mercado Pago orienta usar a credencial da seção **Credenciais de produção** da aplicação criada sob a própria conta vendedora de teste. [Procedimento do Mercado Pago](https://www.mercadopago.com.br/ajuda/35888)
+
+O e-mail do dono da loja demo no DRP é enviado ao Mercado Pago na criação da assinatura. Cadastre o dono com o e-mail do comprador de teste e use esse comprador na tela hospedada. O retorno da assinatura é `/admin/financeiro`. A concessão do plano depende da confirmação da primeira fatura.
+
+Na aplicação do vendedor de teste, configure o webhook em `https://www.drpcommerce.com.br/api/store/api/platform-billing/mercado-pago/webhook`, com os tópicos `payment`, `subscription_preapproval` e `subscription_authorized_payment` quando disponíveis para a aplicação. Ensaie a chegada da notificação e a atualização do plano no painel. [Fluxo de assinatura](../../Documentation/Shared/PlanosEContratos.md#parte-5--assinatura-mensal-automática-da-plataforma)
+
+### Compras na vitrine e nos drops
+
+Para demonstrar o Checkout Pro dos pedidos, preencha o token e o segredo de webhook do vendedor de teste da loja no bloco `MercadoPago__*` da Vitrine. No painel, conecte a conta Sandbox por token e selecione Mercado Pago Sandbox para a loja. A conexão por token tem validade local de uma hora. Faça a conexão perto do ensaio ou da apresentação. Se o roteiro só demonstra a mensalidade do plano, defina `MercadoPago__Enabled=false`.
+
+Se a apresentação incluir a autorização OAuth, preencha também `MercadoPago__ClientId` e `MercadoPago__ClientSecret` e registre o callback `https://www.drpcommerce.com.br/api/store/api/integrations/mercado-pago/oauth/callback`. O painel retorna a `/admin/integracoes` após a autorização. Use o endereço de webhook exibido para a conexão da loja, com o tópico `payment`. O retorno do pagamento usa `/{storeSlug}/pagamento` para que o frontend abra o pedido correspondente. [Fluxo de pagamentos da loja](../../Documentation/Shared/MercadoPago.md)
+
+### Cotação de frete
+
+Se a demonstração incluir cotação de frete no Melhor Envio, preencha as variáveis do bloco `MelhorEnvio__*` da Vitrine, habilite `MelhorEnvio__Sandbox__Enabled` e conecte a conta de teste no painel. Registre o callback `https://www.drpcommerce.com.br/api/store/api/integrations/melhor-envio/oauth/sandbox/callback`. Para a cotação, a loja precisa de CEP de origem e os produtos físicos precisam de peso e dimensões. Para demonstrar retirada, habilite essa opção nas configurações da loja. [Cotação no checkout](../../Documentation/Shared/MelhorEnvio.md#cotação-no-checkout)
 
 ## HTTPS no Gateway
 
